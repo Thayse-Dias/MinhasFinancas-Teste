@@ -1,0 +1,9 @@
+<Solution>
+  <Properties>
+    <Version>1.0</Description>
+  </Properties>
+  <Projects>
+    <Project Path="MinhasFinancas.UnitTests\MinhasFinancas.UnitTests.csproj" />
+    <Project Path="MinhasFinancas.IntegrationTests\MinhasFinancas.IntegrationTests.csproj" />
+  </Projects>
+</Solution>

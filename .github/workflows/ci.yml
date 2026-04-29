@@ -1,0 +1,183 @@
+name: CI — Testes MinhasFinanças
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  # ──────────────────────────────────────────────────────────────────────────
+  # Backend: Testes Unitários e de Integração (.NET / xUnit)
+  # ──────────────────────────────────────────────────────────────────────────
+  backend-tests:
+    name: Backend Tests (xUnit)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout testes
+        uses: actions/checkout@v4
+        with:
+          path: tests
+
+      - name: Checkout aplicação
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.APP_REPO }}   # configure com o repo da aplicação
+          token: ${{ secrets.APP_REPO_TOKEN }}
+          path: app
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Restore dependências (Unit)
+        working-directory: tests/backend/MinhasFinancas.UnitTests
+        run: dotnet restore
+
+      - name: Build (Unit)
+        working-directory: tests/backend/MinhasFinancas.UnitTests
+        run: dotnet build --no-restore --configuration Release
+
+      - name: Executar Testes Unitários
+        working-directory: tests/backend/MinhasFinancas.UnitTests
+        run: |
+          dotnet test --no-build \
+            --configuration Release \
+            --logger "trx;LogFileName=unit-results.trx" \
+            --collect:"XPlat Code Coverage"
+
+      - name: Restore dependências (Integration)
+        working-directory: tests/backend/MinhasFinancas.IntegrationTests
+        run: dotnet restore
+
+      - name: Build (Integration)
+        working-directory: tests/backend/MinhasFinancas.IntegrationTests
+        run: dotnet build --no-restore --configuration Release
+
+      - name: Executar Testes de Integração
+        working-directory: tests/backend/MinhasFinancas.IntegrationTests
+        run: |
+          dotnet test --no-build \
+            --configuration Release \
+            --logger "trx;LogFileName=integration-results.trx" \
+            --collect:"XPlat Code Coverage"
+
+      - name: Publicar resultados
+        uses: dorny/test-reporter@v1
+        if: always()
+        with:
+          name: Resultados Backend
+          path: "tests/backend/**/*.trx"
+          reporter: dotnet-trx
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # Frontend: Testes Unitários (Vitest)
+  # ──────────────────────────────────────────────────────────────────────────
+  frontend-unit-tests:
+    name: Frontend Unit Tests (Vitest)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Instalar dependências
+        working-directory: frontend
+        run: npm ci
+
+      - name: Executar testes unitários
+        working-directory: frontend
+        run: npm run test:unit -- --reporter=verbose
+
+      - name: Gerar relatório de cobertura
+        working-directory: frontend
+        run: npm run test:unit:coverage
+
+      - name: Upload cobertura
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: frontend/coverage/
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # E2E: Playwright (requer a aplicação rodando)
+  # ──────────────────────────────────────────────────────────────────────────
+  e2e-tests:
+    name: E2E Tests (Playwright)
+    runs-on: ubuntu-latest
+    needs: [backend-tests, frontend-unit-tests]
+
+    services:
+      # A API precisa estar disponível. Em CI, use Docker Compose ou
+      # suba a aplicação como um step separado.
+      api:
+        image: ghcr.io/${{ github.repository_owner }}/minhasfinancas-api:latest
+        ports:
+          - "5000:5000"
+        options: >-
+          --health-cmd "curl -f http://localhost:5000/health || exit 1"
+          --health-interval 10s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout aplicação (web)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.APP_REPO }}
+          token: ${{ secrets.APP_REPO_TOKEN }}
+          path: app
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Instalar dependências da aplicação web
+        working-directory: app/web
+        run: npm ci
+
+      - name: Build da aplicação web
+        working-directory: app/web
+        run: npm run build
+        env:
+          VITE_API_URL: http://localhost:5000/api/v1
+
+      - name: Servir aplicação web
+        working-directory: app/web
+        run: npx serve -s dist -p 5173 &
+
+      - name: Instalar dependências dos testes
+        working-directory: frontend
+        run: npm ci
+
+      - name: Instalar browsers do Playwright
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Aguardar serviços
+        run: |
+          npx wait-on http://localhost:5000 http://localhost:5173 --timeout 30000
+
+      - name: Executar testes E2E
+        working-directory: frontend
+        run: npm run test:e2e
+        env:
+          BASE_URL: http://localhost:5173
+
+      - name: Upload relatório Playwright
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-report
+          path: frontend/playwright-report/
+          retention-days: 30
